@@ -2,6 +2,8 @@
 
 このリポジトリには、全方向ロボットのADuC814用ファームウェアと、USB経由で操作するPythonプログラムが含まれます。実機に書き込み済みの版は [omni_front1_v4_sensor2.ihx](firmware/omni_front1_v4_sensor2.ihx)、PC側の入口は [keyboard_drive.py](keyboard_drive.py) です。
 
+コンクラーベの最終案は、天井カメラで車体を追跡し、卓上を自律走行して相手にスマホの画面を見せるロボットです。[卓上QRコード提示ロボットの技術要件](docs/tabletop-qr-requirements.md)に、機器構成、制御方法、実機での合格条件をまとめています。自律走行と無線中継は今後の実装項目です。
+
 ## 起動手順（Windows）
 
 1. このリポジトリをクローンするか、GitHubの「Code → Download ZIP」で取得して展開します。
