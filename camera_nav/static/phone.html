@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>カメラ送信</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; min-height: 100dvh; background: #12181a; color: #eef2ef;
+         font: 16px/1.6 system-ui, "Hiragino Sans", "Noto Sans JP", sans-serif; display: flex; flex-direction: column; }
+  video { width: 100%; flex: 1; min-height: 0; object-fit: contain; background: #000; }
+  footer { padding: 14px 18px calc(14px + env(safe-area-inset-bottom)); }
+  button { width: 100%; min-height: 52px; border: 0; border-radius: 8px; background: #f2b632; color: #1b1a14;
+           font: inherit; font-weight: 700; }
+  p { margin: 0 0 10px; }
+</style>
+</head>
+<body>
+<video id="video" playsinline muted></video>
+<footer>
+  <p id="status" role="status">走行範囲の全体が入る位置に、横向きで固定してください。</p>
+  <button id="start">カメラを使って送信を始める</button>
+</footer>
+<script>
+const video = document.getElementById("video"), status = document.getElementById("status"),
+      button = document.getElementById("start"), canvas = document.createElement("canvas");
+let running = false, lock = null;
+
+async function keepAwake() {
+  try { lock = await navigator.wakeLock?.request("screen"); } catch { /* 未対応の端末 */ }
+}
+
+async function sendLoop() {
+  let count = 0, since = performance.now();
+  while (running) {
+    const began = performance.now();
+    if (video.videoWidth && !document.hidden) {
+      const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
+      const w = Math.round(video.videoWidth * scale), h = Math.round(video.videoHeight * scale);
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+      canvas.getContext("2d").drawImage(video, 0, 0, w, h);
+      const blob = await new Promise(done => canvas.toBlob(done, "image/jpeg", 0.75));
+      try {
+        // 前の1枚が届いてから次を撮るので、遅い回線でも古い映像がたまらない
+        const reply = await fetch("frame", { method: "POST", body: blob, signal: AbortSignal.timeout(3000) });
+        if (!reply.ok) throw new Error(reply.status);
+        if (++count === 15) {
+          const now = performance.now();
+          status.textContent = `送信中　毎秒 ${(15000 / (now - since)).toFixed(0)} 枚　${w} × ${h}`;
+          count = 0; since = now;
+        }
+      } catch {
+        status.textContent = "PCに届きません。同じWi-Fiか、PC側のプログラムが動いているか確認してください。";
+        count = 0; since = performance.now();
+        await new Promise(r => setTimeout(r, 700));
+      }
+    }
+    await new Promise(r => setTimeout(r, Math.max(10, 66 - (performance.now() - began))));
+  }
+}
+
+button.onclick = async () => {
+  if (running) {
+    running = false;
+    video.srcObject?.getTracks().forEach(t => t.stop());
+    lock?.release();
+    button.textContent = "カメラを使って送信を始める";
+    status.textContent = "送信を止めました。";
+    return;
+  }
+  try {
+    video.srcObject = await navigator.mediaDevices.getUserMedia({
+      audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } } });
+    await video.play();
+  } catch (error) {
+    status.textContent = error.name === "NotAllowedError"
+      ? "カメラの使用が許可されていません。ブラウザーの設定で許可してください。" : `カメラを開けません（${error.name}）`;
+    return;
+  }
+  running = true;
+  button.textContent = "送信を止める";
+  keepAwake();
+  sendLoop();
+};
+document.addEventListener("visibilitychange", () => { if (!document.hidden && running) keepAwake(); });
+</script>
+</body>
+</html>

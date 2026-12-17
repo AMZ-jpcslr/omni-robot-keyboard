@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>カメラ誘導</title>
+<style>
+  :root {
+    --ground: #e9ece8; --panel: #f7f8f5; --ink: #1d2624; --muted: #5a6662; --line: #c7cdc8;
+    --go: #17705c; --stop: #b9281e; --route: #0b6fb8; --block: #cc3a2b; --new: #d97a00; --person: #7a3fa0;
+    font: 15px/1.55 "Yu Gothic UI", "Noto Sans JP", system-ui, sans-serif; color: var(--ink);
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--ground); min-height: 100vh; }
+  header { display: flex; align-items: center; gap: 20px; padding: 12px 20px; background: var(--panel);
+           border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; }
+  #message { font-size: 20px; font-weight: 700; flex: 1; min-width: 0; }
+  #message small { display: block; font-size: 13px; font-weight: 400; color: var(--muted); }
+  button { font: inherit; min-height: 40px; padding: 6px 16px; border: 1px solid #8e9994; border-radius: 6px;
+           background: #fff; color: var(--ink); cursor: pointer; }
+  button:disabled { opacity: .45; cursor: default; }
+  button:focus-visible, input:focus-visible, summary:focus-visible, canvas:focus-visible { outline: 3px solid var(--route); outline-offset: 2px; }
+  #start, #stop { min-width: 132px; min-height: 48px; font-weight: 700; color: #fff; border: 0; }
+  #start { background: var(--go); } #stop { background: var(--stop); }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 20px; padding: 20px; align-items: start; }
+  canvas { display: block; width: 100%; touch-action: none; }
+  #camera { background: #20292a; border-radius: 6px; }
+  .facts { display: flex; flex-wrap: wrap; gap: 4px 22px; margin: 10px 0 0; color: var(--muted); }
+  .facts b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+  aside > section { padding: 0 0 18px; margin: 0 0 18px; border-bottom: 1px solid var(--line); }
+  aside > section:last-child { border: 0; }
+  h2 { font-size: 16px; margin: 0 0 6px; }
+  h2 .done { color: var(--go); font-size: 13px; font-weight: 600; margin-left: 6px; }
+  p { margin: 0 0 10px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin: 0 0 10px; }
+  label { display: grid; gap: 2px; font-size: 13px; color: var(--muted); }
+  input[type=number] { font: inherit; width: 104px; padding: 7px 8px; border: 1px solid #8e9994; border-radius: 6px; background: #fff; color: var(--ink); }
+  #qr { width: 190px; display: block; image-rendering: pixelated; margin: 0 0 8px; }
+  #url { overflow-wrap: anywhere; font-size: 13px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; margin: 8px 0; }
+  .legend i { display: inline-block; width: 12px; height: 12px; margin-right: 5px; vertical-align: -1px; }
+  #map { background: #fff; border: 1px solid #8e9994; }
+  [aria-pressed=true] { background: var(--ink); color: #fff; }
+  #notice { min-height: 1.5em; color: var(--stop); font-weight: 600; }
+  summary { cursor: pointer; min-height: 32px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 8px 0 10px; }
+  .grid input { width: 100%; }
+  @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); padding: 12px; } header { flex-wrap: wrap; padding: 10px 12px; } #message { flex-basis: 100%; } }
+</style>
+</head>
+<body>
+<header>
+  <div id="message" role="status"><span id="headline">接続しています</span><small id="detail"></small></div>
+  <button id="start" disabled>人へ向かう</button>
+  <button id="stop">停止（Space）</button>
+</header>
+<main>
+  <div>
+    <canvas id="camera" width="1280" height="720" aria-label="カメラの映像"></canvas>
+    <div class="facts">
+      <span>指令 <b id="command">停止</b></span><span>映像 <b id="rate">–</b></span>
+      <span>処理の遅れ <b id="delay">–</b></span><span>ロボット <b id="robot">–</b></span><span>送信先 <b id="link">–</b></span>
+    </div>
+    <p id="notice" role="alert"></p>
+  </div>
+  <aside>
+    <section id="phone" hidden>
+      <h2>スマホをつなぐ</h2>
+      <p>PCと同じWi-Fiにつないだスマホで読み取ります。証明書の警告は、このPCが作った証明書のために出ます。アドレスを確かめて進んでください。</p>
+      <img id="qr" alt="スマホで開くページのQRコード">
+      <div id="url"></div>
+    </section>
+    <section>
+      <h2>走行範囲を決める<span class="done" id="done1"></span></h2>
+      <p id="cornerHelp">床に長方形を決め、実際の長さを入れてから四隅を指定します。</p>
+      <div class="row">
+        <label>横幅（mm）<input id="width" type="number" min="300" max="20000"></label>
+        <label>奥行き（mm）<input id="depth" type="number" min="300" max="20000"></label>
+      </div>
+      <div class="row"><button id="corners">四隅を指定</button><button id="reuse" hidden>前と同じ四隅を使う</button></div>
+    </section>
+    <section>
+      <h2>空間を読み取る<span class="done" id="done2"></span></h2>
+      <p>障害物を置いた状態で、人は範囲の外に出てから読み取ります。違う所は地図をなぞって直せます。</p>
+      <div class="row"><button id="scan">読み取る</button></div>
+      <canvas id="map" width="640" height="480" hidden aria-label="上から見た地図"></canvas>
+      <div id="mapTools" hidden>
+        <div class="legend"><span><i style="background:var(--block)"></i>障害物</span><span><i style="background:var(--new)"></i>後から現れた物</span><span><i style="background:#9aa39f"></i>見えていない</span></div>
+        <div class="row" role="group" aria-label="地図の直し方">
+          <button data-brush="block" aria-pressed="false">障害物にする</button>
+          <button data-brush="free" aria-pressed="false">通れるようにする</button>
+          <button data-brush="auto" aria-pressed="false">読み取り結果に戻す</button>
+        </div>
+      </div>
+    </section>
+    <section>
+      <h2>向かう相手</h2>
+      <p id="target">ロボットに最も近い人。映像の人を押すと選べます。</p>
+      <button id="nearest" hidden>最も近い人に戻す</button>
+    </section>
+    <section>
+      <details>
+        <summary>車体と目印の寸法</summary>
+        <div class="grid" id="settings"></div>
+        <button id="save">寸法を保存</button>
+        <p style="margin-top:10px"><a href="/markers" target="_blank">車体に貼る目印を印刷する</a></p>
+      </details>
+    </section>
+  </aside>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const DIRECTIONS = { stop: "停止", forward: "↑ 前進", backward: "↓ 後退", left: "← 左移動", right: "→ 右移動",
+  front_left: "↖ 左前", front_right: "↗ 右前", rear_left: "↙ 左後ろ", rear_right: "↘ 右後ろ", turn_left: "左旋回", turn_right: "右旋回" };
+const FIELDS = { robot_radius: "車体の最大半径", margin: "障害物との余裕", standoff: "人の手前で止まる距離", floor_tolerance: "床とみなす色の幅（3〜60）",
+  robot_height: "車体の高さ", marker_size: "目印の一辺", marker_center_height: "横の目印の中心の高さ",
+  marker_side_offset: "車体中心から横の目印まで", marker_top_height: "上の目印の高さ" };
+const CORNERS = ["手前左", "手前右", "奥右", "奥左"];
+const COLORS = ["#fff", "#cc3a2b", "#9aa39f", "#d97a00"];
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+let state = null, image = null, picked = null, brush = null, stroke = [], painting = false, filled = false;
+
+async function post(path, body = {}) {
+  $("notice").textContent = "";
+  try {
+    const reply = await fetch("/api/" + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const data = await reply.json();
+    if (!reply.ok) throw new Error(data.error);
+    return data;
+  } catch (error) {
+    $("notice").textContent = error instanceof TypeError ? "PCのプログラムと通信できません" : error.message;
+    return null;
+  }
+}
+
+function line(c, points, color, width, close) {
+  c.beginPath();
+  let pen = false;
+  for (const p of points) {
+    if (p[0] === null || p[1] === null) { pen = false; continue; }
+    pen ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1]);
+    pen = true;
+  }
+  if (close) c.closePath();
+  c.strokeStyle = color; c.lineWidth = width; c.lineJoin = c.lineCap = "round"; c.stroke();
+}
+function tag(c, text, x, y, color) {
+  c.font = "600 22px 'Yu Gothic UI', sans-serif";
+  const w = c.measureText(text).width + 14;
+  x = Math.max(0, Math.min(x, c.canvas.width - w)); y = Math.max(30, y);
+  c.fillStyle = color; c.fillRect(x, y - 30, w, 30);
+  c.fillStyle = "#fff"; c.fillText(text, x + 7, y - 8);
+}
+
+function drawCamera() {
+  const canvas = $("camera"), c = canvas.getContext("2d");
+  if (!image) {
+    c.fillStyle = "#20292a"; c.fillRect(0, 0, canvas.width, canvas.height);
+    c.fillStyle = "#dfe5e1"; c.font = "28px 'Yu Gothic UI', sans-serif"; c.textAlign = "center";
+    c.fillText("カメラの映像を待っています", canvas.width / 2, canvas.height / 2); c.textAlign = "left";
+    return;
+  }
+  if (canvas.width !== image.width || canvas.height !== image.height) { canvas.width = image.width; canvas.height = image.height; }
+  c.drawImage(image, 0, 0);
+  const corners = picked ?? (state.calibrated ? state.corners : null);
+  if (corners) {
+    line(c, corners, "#fff", 3, corners.length === 4);
+    corners.forEach((p, i) => { c.beginPath(); c.arc(p[0], p[1], 7, 0, 7); c.fillStyle = "#1d2624"; c.fill(); c.strokeStyle = "#fff"; c.stroke();
+      if (picked) tag(c, CORNERS[i], p[0] + 10, p[1], "#1d2624"); });
+  }
+  if (picked) return;
+  if (state.path) line(c, state.path.pixels, css("--route"), 6);
+  for (const p of state.people) {
+    const [l, t, r, b] = p.box, chosen = p.id === (state.active ?? state.target);
+    c.strokeStyle = css("--person"); c.lineWidth = chosen ? 6 : 3; c.strokeRect(l, t, r - l, b - t);
+    tag(c, `人 ${p.id}` + (chosen ? "　行き先" : "") + (p.cut_off ? "　足元が画面外" : ""), l, t, css("--person"));
+  }
+  if (state.robot) {
+    const color = state.robot.fresh ? css("--go") : "#777";
+    line(c, state.robot.ring, color, 4); line(c, state.robot.arrow, color, 6);
+  }
+}
+
+function drawMap() {
+  const m = state.map, canvas = $("map");
+  canvas.hidden = $("mapTools").hidden = !m;
+  if (!m) return;
+  const c = canvas.getContext("2d"), s = 640 / (m.nx * m.cell), k = m.cell * s, H = Math.round(m.ny * k);
+  if (canvas.height !== H) canvas.height = H;
+  const at = (x, y) => [x * s, H - y * s];
+  c.fillStyle = "#fff"; c.fillRect(0, 0, 640, H);
+  for (let j = 0, n = 0; j < m.ny; j++) for (let i = 0; i < m.nx; i++, n++) {
+    const v = +m.cells[n];
+    if (v) { c.fillStyle = COLORS[v]; c.fillRect(i * k, H - (j + 1) * k, k + .6, k + .6); }
+  }
+  if (stroke.length) {
+    c.fillStyle = brush === "free" ? "#17705c88" : "#1d262488";
+    for (const [x, y, r] of stroke) { c.beginPath(); c.arc(...at(x, y), r * s, 0, 7); c.fill(); }
+  }
+  if (state.path) line(c, state.path.points.map(p => at(...p)), css("--route"), 5);
+  for (const p of state.people) { c.beginPath(); c.arc(...at(p.x, p.y), 12, 0, 7); c.fillStyle = css("--person"); c.fill(); }
+  if (state.robot) {
+    const r = state.robot, a = r.heading * Math.PI / 180, R = state.settings.robot_radius;
+    c.beginPath(); c.arc(...at(r.x, r.y), R * s, 0, 7); c.strokeStyle = css("--go"); c.lineWidth = 4; c.stroke();
+    line(c, [at(r.x, r.y), at(r.x + R * 1.4 * Math.cos(a), r.y + R * 1.4 * Math.sin(a))], css("--go"), 5);
+  }
+}
+
+function drawPanel() {
+  const s = state, running = s.state === "moving" || s.state === "facing";
+  $("headline").textContent = running || s.state === "arrived" ? s.message
+    : s.state === "stopped" ? `停止中：${s.message}` : s.ready ? "準備中" : "発進できます";
+  $("detail").textContent = s.error ? `処理のエラー：${s.error}` : running ? "" : s.ready || (s.state === "stopped" ? "原因を確かめてから、もう一度発進できます" : "");
+  $("start").disabled = running || !!s.ready;
+  $("command").textContent = DIRECTIONS[s.command] ?? s.command;
+  $("rate").textContent = s.live ? `毎秒 ${s.rate.toFixed(0)} 枚` : "届いていません";
+  $("delay").textContent = s.live ? `${s.delay_ms} ms` : "–";
+  $("robot").textContent = s.robot ? `右へ ${s.robot.x} 奥へ ${s.robot.y} mm、向き ${s.robot.heading}°` : "見えません";
+  $("link").textContent = s.link;
+  $("phone").hidden = s.source.kind !== "phone" || s.live;
+  if (s.source.url && $("url").textContent !== s.source.url) { $("url").textContent = s.source.url; $("qr").src = "/qr.png"; }
+  $("done1").textContent = s.calibrated ? `完了　カメラの高さ 約${(s.camera_height / 1000).toFixed(2)} m` : "";
+  $("done2").textContent = s.scanned ? "完了" + (s.camera_watch ? "" : "（背景が単調で、カメラのずれは検出できません）") : "";
+  $("corners").disabled = running || !s.live;
+  $("reuse").hidden = s.calibrated || !s.corners || !!picked;
+  $("scan").disabled = running || !s.calibrated;
+  for (const b of document.querySelectorAll("[data-brush]")) b.disabled = running;
+  $("target").textContent = s.target === null ? "ロボットに最も近い人。映像の人を押すと選べます。" : `人 ${s.target}`;
+  $("nearest").hidden = s.target === null;
+  if (!filled) {
+    filled = true;
+    $("width").value = s.settings.floor_width; $("depth").value = s.settings.floor_depth;
+    for (const [key, name] of Object.entries(FIELDS)) {
+      const label = document.createElement("label"), input = document.createElement("input");
+      label.textContent = name; input.type = "number"; input.name = key; input.value = s.settings[key];
+      label.append(input); $("settings").append(label);
+    }
+  }
+}
+
+async function refresh() {
+  try {
+    state = await (await fetch("/state", { signal: AbortSignal.timeout(2000) })).json();
+    if (state.live && state.seq !== refresh.seq) {
+      const reply = await fetch("/frame.jpg", { signal: AbortSignal.timeout(2000) });
+      if (reply.ok) { image?.close(); image = await createImageBitmap(await reply.blob()); refresh.seq = state.seq; }
+    }
+    drawPanel(); drawCamera(); drawMap();
+  } catch {
+    $("headline").textContent = "PCのプログラムと通信できません"; $("start").disabled = true;
+  }
+  setTimeout(refresh, 80);
+}
+
+const where = (canvas, event) => {
+  const r = canvas.getBoundingClientRect();
+  return [(event.clientX - r.left) * canvas.width / r.width, (event.clientY - r.top) * canvas.height / r.height];
+};
+async function calibrate(points) {
+  const done = await post("calibrate", { points, width: +$("width").value, depth: +$("depth").value });
+  picked = null;
+  $("corners").textContent = "四隅を指定";
+  $("cornerHelp").textContent = done ? `四隅を設定しました（計算との差 ${done.error_px} 画素）。` : "四隅を指定し直してください。";
+}
+$("corners").onclick = () => {
+  picked = picked ? null : [];
+  $("corners").textContent = picked ? "指定をやめる" : "四隅を指定";
+  $("cornerHelp").textContent = picked ? `映像の中で、${CORNERS[0]}の角を押してください。` : "床に長方形を決め、実際の長さを入れてから四隅を指定します。";
+};
+$("reuse").onclick = () => calibrate(state.corners);
+$("camera").onclick = event => {
+  if (!state || !image) return;
+  const p = where($("camera"), event);
+  if (picked) {
+    picked.push(p);
+    if (picked.length === 4) calibrate(picked);
+    else $("cornerHelp").textContent = `次に、${CORNERS[picked.length]}の角を押してください。`;
+    return;
+  }
+  const hit = state.people.find(q => p[0] >= q.box[0] && p[0] <= q.box[2] && p[1] >= q.box[1] && p[1] <= q.box[3]);
+  if (hit) post("target", { id: hit.id });
+};
+$("nearest").onclick = () => post("target", { id: null });
+$("scan").onclick = () => post("scan");
+$("start").onclick = () => { $("start").blur(); post("start"); };
+$("stop").onclick = () => post("stop");
+$("save").onclick = () => post("settings", Object.fromEntries([...document.querySelectorAll("#settings input")].map(i => [i.name, +i.value])));
+for (const b of document.querySelectorAll("[data-brush]")) b.onclick = () => {
+  brush = brush === b.dataset.brush ? null : b.dataset.brush;
+  for (const other of document.querySelectorAll("[data-brush]")) other.setAttribute("aria-pressed", other.dataset.brush === brush);
+};
+const map = $("map");
+function addStroke(event) {
+  const m = state.map, [px, py] = where(map, event), s = 640 / (m.nx * m.cell);
+  stroke.push([px / s, (map.height - py) / s, Math.max(m.cell, 40)]);
+}
+map.onpointerdown = e => { if (brush && state.map) { painting = true; map.setPointerCapture(e.pointerId); addStroke(e); } };
+map.onpointermove = e => { if (painting && state.map) addStroke(e); };
+map.onpointerup = map.onpointercancel = async () => {
+  if (!painting) return;
+  painting = false;
+  await post("paint", { strokes: stroke, mode: brush });
+  stroke = [];
+};
+addEventListener("keydown", event => {
+  if (event.code !== "Space" || event.target.matches("input")) return;
+  event.preventDefault();  // 選択中のボタンを押さず、どこからでも停止を優先する
+  post("stop");
+}, true);
+addEventListener("keyup", event => { if (event.code === "Space" && !event.target.matches("input")) event.preventDefault(); }, true);
+refresh();
+</script>
+</body>
+</html>
