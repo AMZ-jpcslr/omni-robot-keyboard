@@ -31,10 +31,11 @@ async function keepAwake() {
 }
 
 async function sendLoop() {
-  let count = 0, since = performance.now();
+  let count = 0, since = performance.now(), lastFrame = -1;
   while (running) {
     const began = performance.now();
-    if (video.videoWidth && !document.hidden) {
+    if (video.videoWidth && !document.hidden && video.currentTime !== lastFrame) {
+      lastFrame = video.currentTime;
       const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
       const w = Math.round(video.videoWidth * scale), h = Math.round(video.videoHeight * scale);
       if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }

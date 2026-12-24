@@ -33,8 +33,9 @@ class Navigator:
     FACE = math.radians(8)
     FACE_START = math.radians(12)
 
-    def __init__(self, settings):
+    def __init__(self, settings, two_wheel=False):
         self.settings = settings
+        self.two_wheel = two_wheel
         self.state = "idle"  # idle / moving / facing / arrived / stopped
         self.message = "待機中"
         self.command = "stop"
@@ -45,9 +46,12 @@ class Navigator:
         self._reset(0)
 
     def _reset(self, now):
+        self.command = "stop"
+        self.plan = None
         self.planned = -math.inf
         self.trouble = None
         self.progress = None
+        self.translation = None
 
     @property
     def running(self):
@@ -63,8 +67,11 @@ class Navigator:
             return "空間の読み取りが済んでいません"
         if view.pose is None or now - view.pose_time > self.FRESH:
             return "ロボットの目印が見えません"
-        if self._choose(view) is None:
+        selected = self._choose(view)
+        if selected is None:
             return "選んだ人が見えません" if self.target_id is not None else "人が見つかりません"
+        if self.two_wheel and now - selected.seen > self.FRESH:
+            return "人の位置が更新されていません"
         return ""
 
     def start(self, view, now):
@@ -84,7 +91,7 @@ class Navigator:
         people = {p.id: p for p in view.people}
         if self.target_id is not None:
             return people.get(self.target_id)
-        if self.active_id is not None:  # 走行中に行き先の人を勝手に変えない
+        if self.running and self.active_id is not None:  # 走行中に行き先の人を勝手に変えない
             return people.get(self.active_id)
         if not people or view.pose is None:
             return None
@@ -101,6 +108,9 @@ class Navigator:
 
     def _pause(self, reason, now):
         """一時的に止める。長く続いたら再開操作を待つ。"""
+        if self.two_wheel:
+            self.stop(reason)
+            return "stop"
         if self.trouble is None:
             self.trouble = now
         self.message = reason
@@ -120,10 +130,17 @@ class Navigator:
         others = [(p.x, p.y) for p in view.people]
         # 安全の判定は毎回、重い経路計算は一定間隔で行う
         self.planner = Planner(view.space, (pose.x, pose.y), self.settings.robot_radius,
-                               self.settings.margin, others)
+                               self.settings.margin, others,
+                               edge_buffer=view.space.cell / 2 if self.two_wheel else 0)
+        if self.two_wheel:
+            space = view.space
+            gap = min(pose.x, pose.y, space.nx * space.cell - pose.x, space.ny * space.cell - pose.y)
+            if gap < self.planner.need or self.planner.solid[self.planner.start]:
+                return self._pause("車体が走行可能範囲を外れました", now)
         if self.state == "facing":
             return self._face(person, pose)
-        if now - self.planned >= self.REPLAN or self.plan is None:
+        if (now - self.planned >= self.REPLAN or self.plan is None
+                or (self.two_wheel and self.planner.escaping)):
             self.plan = self.planner.to_person((person.x, person.y), self.settings.standoff)
             self.planned = now
         if self.plan is None:
@@ -146,6 +163,36 @@ class Navigator:
         bearing = wrap(math.atan2(dy, dx) - pose.heading)
         cell = self.planner.space.cell
         step = min(150.0, max(math.hypot(dx, dy), cell))
+        if self.two_wheel:
+            # 横移動できないため、車体を経路へ向けてから実際の前進方向を確認。
+            threshold = math.radians(12 if self.command == "forward" else 9)
+            if abs(bearing) > math.radians(35):
+                return "turn_left" if bearing > 0 else "turn_right"
+            # 格子の角では長い直線を通れないことがある。短い区間も調べ、
+            # 旋回の刻み（5度）で実際に到達できる向きから選ぶ。
+            def clear(turn, length):
+                world = pose.heading + turn
+                dx, dy = length * math.cos(world), length * math.sin(world)
+                # 格子の中心が安全でも、その手前で実際の端までの余裕を割り込む場合がある。
+                space = self.planner.space
+                x, y = pose.x + dx, pose.y + dy
+                gap = min(x, y, space.nx * cell - x, space.ny * cell - y)
+                # 境界のマス内で推定位置が揺れても余裕を保てるよう半マス分内側を狙う。
+                return gap >= self.planner.need + self.planner.edge_buffer and self.planner.can_step(dx, dy)
+
+            lengths = (step, min(step, max(cell, 60.0)), min(step, cell))
+            if abs(bearing) <= threshold and any(clear(0, length) for length in lengths):
+                return "forward"
+            turns = [math.radians(i * 5) for i in range(-12, 13)]
+            near = [a for a in turns if abs(a - bearing) <= math.radians(25)]
+            for length in lengths:
+                best = min((a for a in near if clear(a, length)),
+                           key=lambda a: abs(a - bearing) + 0.25 * abs(a), default=None)
+                if best is not None:
+                    if best == 0 or (abs(best) <= math.radians(5) and clear(0, length)):
+                        return "forward"
+                    return "turn_left" if best > 0 else "turn_right"
+            return None
 
         def error(name):
             e = abs(wrap(DIRECTIONS[name] - bearing))
@@ -178,6 +225,12 @@ class Navigator:
             self.progress = None
             return
         pose = view.pose
+        if self.two_wheel and self.state == "moving":
+            if self.translation is None or math.dist(self.translation[1], (pose.x, pose.y)) > 30:
+                self.translation = now, (pose.x, pose.y)
+            elif now - self.translation[0] > 12:
+                self.stop("旋回を続けても前進できません")
+                return
         if self.progress is None:
             self.progress = now, pose
             return

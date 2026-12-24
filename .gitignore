@@ -3,3 +3,5 @@ __pycache__/
 .venv/
 camera_nav/.local/
 camera_nav/models/
+wireless/.local/
+wireless/pico/config.py
