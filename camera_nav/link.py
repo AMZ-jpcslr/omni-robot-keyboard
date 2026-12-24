@@ -1,10 +1,4 @@
-"""ロボットへの指令の出口。無線通信はここに追加する。
-
-PC からロボットへの無線は未実装。追加するときは connected を True にして
-send(command) を実装した RobotLink を作り、app.App に渡す。
-send は約80 msごとに呼ばれる。受け手は valid_ms を過ぎた指令で動かさず、
-seq が戻った指令を捨てること（docs/tabletop-qr-requirements.md の N1、N2）。
-"""
+"""指令の出口。既定は表示のみ。実機には wireless.PicoLink を使う。"""
 
 from dataclasses import dataclass
 
@@ -18,6 +12,7 @@ class Command:
 
 
 class RobotLink:
+    physical = False
     connected = False
     name = "未接続（指令は画面に表示するだけ）"
 

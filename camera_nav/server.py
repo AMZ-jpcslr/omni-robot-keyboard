@@ -90,7 +90,11 @@ def make_server(app, port):
                     raise ValueError("人の番号が正しくありません")
                 return app.choose(body["id"])
             if path == "/api/start":
-                return app.start()
+                return app.start(body.get("control"))
+            if path == "/api/heartbeat":
+                return app.keep_alive(body.get("control"))
+            if path == "/api/jog":
+                return app.jog(body["direction"], body["control"])
             if path == "/api/stop":
                 return app.stop()
             raise ValueError("その操作はありません")

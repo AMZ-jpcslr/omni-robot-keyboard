@@ -24,14 +24,17 @@ TINT = np.array([[0, 0, 0], [40, 60, 235], [120, 120, 120], [0, 140, 255]], np.u
 class App:
     SEND_EVERY = 0.08  # 秒。既存のPC操作と同じ再送間隔
 
-    def __init__(self, source, detector, settings, link=None):
+    def __init__(self, source, detector, settings, link=None, *, two_wheel=False, wheel_test=False):
         self.source, self.detector, self.settings = source, detector, settings
         self.link = link or RobotLink()
         self.lock = threading.RLock()
         self.camera = self.space = self.watch = None
         self.corners = None
         self.tracker, self.people = RobotTracker(), PeopleTracker()
-        self.navigator = Navigator(settings)
+        self.navigator = Navigator(settings, two_wheel or self.link.physical)
+        self.wheel_test = wheel_test
+        self.control = secrets.token_hex(8)
+        self.heartbeat = -math.inf
         self.view = None
         self.boxes = []
         self.worker = self.job = None   # 人検出を別スレッドで行うときだけ使う
@@ -56,12 +59,12 @@ class App:
 
     def close(self):
         self.running = False
+        self.stop()
         for thread in self.threads:
             if thread.is_alive():
                 thread.join(3)
         if self.worker:
             self.worker.shutdown(cancel_futures=True)
-        self._send("stop")
         self.link.close()
         self.source.close()
 
@@ -151,6 +154,7 @@ class App:
         return hulls
 
     def _forget(self, reason):
+        self.view = None
         self.camera = self.space = self.watch = None
         self.pose, self.pose_time = None, -math.inf
         self.people = PeopleTracker()
@@ -194,6 +198,7 @@ class App:
                 # 車体の輪郭として隠した足元の円（_hulls の半径）まで含める
                 space.reveal(self.pose.x, self.pose.y, self.settings.robot_radius * 1.15 + 1.5 * space.cell)
             self.space, self.watch = space, CameraWatch(frames[-1], hulls)
+            self.view = None
             self.fault = ""
 
     def paint(self, strokes, blocked):
@@ -211,14 +216,54 @@ class App:
             self._require_idle()
             self.settings.update(values)
 
-    def start(self):
+    def _ready(self, now):
+        if self.wheel_test:
+            return "車輪テスト中です。車輪を浮かせてください"
+        if self.link.physical:
+            if not self.link.connected:
+                return "PicoとUNOの停止応答を待っています"
+            if self.settings.margin <= 0:
+                return "実測に基づいた余裕を設定してください"
+            if self.watch is None or not self.watch.usable:
+                return "カメラのずれを監視できる背景で読み取り直してください"
+        return self.navigator.ready(self.view, now)
+
+    def _valid_control(self, token):
+        # 停止以前のクリックや遅れて届いた操作を受け付けない。
+        if not isinstance(token, str):
+            return False
+        generation, _, stamp = token.partition(".")
+        return (generation == self.control and stamp.isdecimal() and len(stamp) < 18
+                and 0 <= int(time.monotonic() * 1000) - int(stamp) < 1000)
+
+    def start(self, control=None):
         with self.lock:
-            reason = self.navigator.start(self.view, time.monotonic())
+            self._require_idle()
+            if self.link.physical and not self._valid_control(control):
+                raise ValueError("古い開始操作です")
+            now = time.monotonic()
+            reason = self._ready(now) or self.navigator.start(self.view, now)
             if reason:
                 raise ValueError(reason)
+            self.control = secrets.token_hex(8)
+            self.heartbeat = now
+
+    def keep_alive(self, control):
+        with self.lock:
+            if control == self.control and self.navigator.running:
+                self.heartbeat = time.monotonic()
+
+    def jog(self, direction, control):
+        with self.lock:
+            if (not self.wheel_test or not self.link.connected or not self._valid_control(control)
+                    or direction not in ("forward", "backward", "turn_left", "turn_right")):
+                raise ValueError("車輪テストを実行できません")
+            self.control = secrets.token_hex(8)
+            self._send(direction)  # 次の定期送信では必ず停止
 
     def stop(self):
         with self.lock:
+            self.control = secrets.token_hex(8)
             self.navigator.stop()
             self._send("stop")
 
@@ -233,13 +278,35 @@ class App:
         with self.lock:
             self.seq += 1
             self.sent = direction
-            self.link.send(Command(self.session, self.seq, direction))
+            if self.link.send(Command(self.session, self.seq, direction)) is False:
+                self.sent = "stop"
+                self.control = secrets.token_hex(8)
+                if self.navigator.running or self.navigator.state == "arrived" or direction != "stop":
+                    self.navigator.stop("車体の受理応答がありません。接続を確認してください")
+
+    def drive_once(self):
+        with self.lock:
+            nav = self.navigator
+            now = time.monotonic()
+            if self.link.physical and nav.running:
+                if not self.link.connected:
+                    nav.stop("無線応答が途絶えました")
+                elif now - self.heartbeat > 0.6:
+                    nav.stop("操作画面の更新が止まりました")
+            direction = nav.tick(self.view, now, self.link.connected)
+            if self.link.physical and direction != "stop":
+                # 経路計算が長引いた場合も、古い位置から新しい指令を作らない。
+                now = time.monotonic()
+                if (not self.running or not self.link.connected or nav.ready(self.view, now)
+                        or now - self.heartbeat > 0.6):
+                    nav.stop("位置・映像または通信の更新が途絶えました")
+                    direction = "stop"
+            self._send(direction)
 
     def _drive(self):
         following = time.monotonic()
         while self.running:
-            with self.lock:
-                self._send(self.navigator.tick(self.view, time.monotonic(), self.link.connected))
+            self.drive_once()
             following = max(following + self.SEND_EVERY, time.monotonic())
             time.sleep(max(0, following - time.monotonic()))
 
@@ -270,6 +337,7 @@ class App:
         """画面用の状態。"""
         with self.lock:
             now, view, nav = time.monotonic(), self.view, self.navigator
+            control = self.control if nav.running else f"{self.control}.{int(now * 1000)}"
             live = view is not None and now - view.time < 1
             result = {
                 "seq": self.frame_seq, "live": live,
@@ -281,7 +349,8 @@ class App:
                 "scanned": self.space is not None,
                 "camera_watch": self.watch is None or self.watch.usable, "fault": self.fault, "error": self.error,
                 "state": nav.state, "message": nav.message, "command": self.sent,
-                "ready": "" if nav.running else nav.ready(view, now),
+                "control": control, "physical": self.link.physical, "wheel_test": self.wheel_test,
+                "ready": "" if nav.running else self._ready(now),
                 "target": nav.target_id, "active": nav.active_id if nav.running else None,
                 "settings": asdict(self.settings), "robot": None, "people": [], "path": None, "map": None}
             camera, space = self.camera, self.space

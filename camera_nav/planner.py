@@ -21,8 +21,9 @@ class Plan:
 class Planner:
     """1回分の地図。robot は現在の車体中心。"""
 
-    def __init__(self, space, robot, radius, margin, people=()):
+    def __init__(self, space, robot, radius, margin, people=(), *, edge_buffer=0.0):
         self.space = space
+        self.edge_buffer = edge_buffer
         cell = space.cell
         blocked = space.blocked().copy()
         cx = (np.arange(space.nx) + 0.5) * cell
@@ -34,6 +35,12 @@ class Planner:
         padded = np.pad(~blocked, 1).astype(np.uint8)
         distance = cv2.distanceTransform(padded, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)[1:-1, 1:-1]
         self.clearance = np.maximum(0, distance - 0.5) * cell
+        if edge_buffer:
+            # 格子上の目標点にも車体制御と同じ境界条件を使う。
+            edge_x = np.minimum(cx, space.nx * cell - cx)
+            edge_y = np.minimum(cy, space.ny * cell - cy)
+            edge = np.minimum(edge_x[None], edge_y[:, None])
+            self.clearance = np.minimum(self.clearance, edge - edge_buffer)
         self.need = radius + margin
         self.passable = self.clearance >= self.need
         # 余裕の内側から始まったときは、障害物から離れる向きだけ許す
@@ -67,7 +74,7 @@ class Planner:
             last = self.clearance[k]
         return last > here
 
-    def _escape(self):
+    def _escape(self, toward=None):
         """余裕のある最寄りのマスまで、離れる向きに登る道。"""
         route, here = [self.start], self.start
         while not self.passable[here]:
@@ -76,7 +83,13 @@ class Planner:
                        for a in range(max(0, i - 1), min(self.space.nx, i + 2)) if not self.solid[b, a]]
             if not options:
                 return None
-            best, cell = max(options)
+            # 同じだけ余裕が増える場合は目標に近い方へ抜ける。
+            # 格子の境目で測位が揺れても反対向きの旋回を繰り返しにくくする。
+            if toward is None:
+                best, cell = max(options)
+            else:
+                best, cell = max(options, key=lambda item: (
+                    item[0], -math.dist(self.center(*item[1]), toward)))
             if best <= self.clearance[here]:
                 return None
             route.append(cell)
@@ -87,7 +100,7 @@ class Planner:
         """人から standoff 離れた場所への経路。行けなければ None。"""
         if self.start is None or self.solid[self.start]:
             return None
-        escape = self._escape()
+        escape = self._escape(person if self.edge_buffer else None)
         if escape is None:
             return None
         origin = escape[-1]

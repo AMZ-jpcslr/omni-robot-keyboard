@@ -63,6 +63,14 @@
       <span>処理の遅れ <b id="delay">–</b></span><span>ロボット <b id="robot">–</b></span><span>送信先 <b id="link">–</b></span>
     </div>
     <p id="notice" role="alert"></p>
+    <section id="wheelTest" hidden>
+      <h2>車輪の方向確認</h2>
+      <p>車輪を浮かせてください。1回押すごとに短い指令を1件だけ送ります。</p>
+      <button data-jog="forward">前進</button>
+      <button data-jog="backward">後退</button>
+      <button data-jog="turn_left">左旋回</button>
+      <button data-jog="turn_right">右旋回</button>
+    </section>
   </div>
   <aside>
     <section id="phone" hidden>
@@ -218,6 +226,12 @@ function drawPanel() {
   $("delay").textContent = s.live ? `${s.delay_ms} ms` : "–";
   $("robot").textContent = s.robot ? `右へ ${s.robot.x} 奥へ ${s.robot.y} mm、向き ${s.robot.heading}°` : "見えません";
   $("link").textContent = s.link;
+  $("wheelTest").hidden = !s.wheel_test;
+  for (const b of document.querySelectorAll("[data-jog]")) b.disabled = !s.link_connected;
+  if (running && s.physical && !document.hidden) {
+    fetch("/api/heartbeat", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({control: s.control}), signal: AbortSignal.timeout(350)}).catch(() => {});
+  }
   $("phone").hidden = s.source.kind !== "phone" || s.live;
   if (s.source.url && $("url").textContent !== s.source.url) { $("url").textContent = s.source.url; $("qr").src = "/qr.png"; }
   $("done1").textContent = s.calibrated ? `完了　カメラの高さ 約${(s.camera_height / 1000).toFixed(2)} m` : "";
@@ -283,7 +297,13 @@ $("camera").onclick = event => {
 };
 $("nearest").onclick = () => post("target", { id: null });
 $("scan").onclick = () => post("scan");
-$("start").onclick = () => { $("start").blur(); post("start"); };
+$("start").onclick = () => { $("start").blur(); post("start", {control: state.control}); };
+for (const b of document.querySelectorAll("[data-jog]")) {
+  b.onclick = () => post("jog", {direction: b.dataset.jog, control: state.control});
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && state?.physical) post("stop");
+});
 $("stop").onclick = () => post("stop");
 $("save").onclick = () => post("settings", Object.fromEntries([...document.querySelectorAll("#settings input")].map(i => [i.name, +i.value])));
 for (const b of document.querySelectorAll("[data-brush]")) b.onclick = () => {
@@ -304,7 +324,7 @@ map.onpointerup = map.onpointercancel = async () => {
   stroke = [];
 };
 addEventListener("keydown", event => {
-  if (event.code !== "Space" || event.target.matches("input")) return;
+  if (event.code !== "Space") return;
   event.preventDefault();  // 選択中のボタンを押さず、どこからでも停止を優先する
   post("stop");
 }, true);
